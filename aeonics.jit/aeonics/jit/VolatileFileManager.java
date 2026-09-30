@@ -1,15 +1,16 @@
 package aeonics.jit;
 
 import java.io.IOException;
-import java.lang.module.ModuleFinder;
-import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.lang.module.ModuleReader;
+import java.lang.module.ModuleReference;
+import java.lang.module.ResolvedModule;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedList;
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import javax.tools.FileObject;
@@ -27,21 +28,43 @@ class VolatileFileManager extends ForwardingJavaFileManager<JavaFileManager>
 {
 	private String currentModuleName;
 	private DynamicClassLoader currentClassLoader;
-	private ModuleFinder pluginsFinder;
-	
+
+	// module name -> the .class entries of its jar. The plugin layer is defined once at boot, so
+	// the entries never change: a jar changed on disk afterwards is not loaded at runtime either
+	private static final Map<String, List<String>> pluginClasses = new ConcurrentHashMap<>();
+
 	public VolatileFileManager(String moduleName, JavaFileManager parent)
 	{
 		super(parent);
 		currentModuleName = moduleName;
 		currentClassLoader = new DynamicClassLoader(moduleName);
-		
-		String path = System.getProperty("AEONICS_PLUGIN_PATH");
-		if( path == null || path.isBlank() ) path = System.getenv("AEONICS_PLUGIN_PATH");
-		if( path == null || path.isBlank() ) path = "plugins";
-		
-		// locate all modules for compilation only
-		pluginsFinder = ModuleFinder.of(Paths.get(path), Paths.get("."));
-		pluginsFinder.findAll();
+	}
+
+	/**
+	 * Finds the module as it was resolved in the plugin layer, or in one of its parent layers.
+	 * @param name the module name
+	 * @return the module reference, or empty if no such module is loaded
+	 */
+	private static Optional<ModuleReference> pluginReference(String name)
+	{
+		return Plugin.getModuleLayer().configuration().findModule(name).map(ResolvedModule::reference);
+	}
+
+	private static List<String> pluginClasses(ModuleReference reference)
+	{
+		// a failed read is not cached so that the next compilation retries it
+		return pluginClasses.computeIfAbsent(reference.descriptor().name(), name ->
+		{
+			try( ModuleReader reader = reference.open() )
+			{
+				return reader.list().filter(entry -> entry.endsWith(".class")).collect(Collectors.toUnmodifiableList());
+			}
+			catch(Exception e)
+			{
+				Manager.of(Logger.class).warning(Compiler.class, e);
+				return null;
+			}
+		});
 	}
 	
 	@Override
@@ -109,36 +132,29 @@ class VolatileFileManager extends ForwardingJavaFileManager<JavaFileManager>
 	{
 		if( location instanceof DynamicLocation.Plugin && kinds.contains(JavaFileObject.Kind.CLASS) )
 		{
-			Path root = Path.of(packageName.replace('.', '/'));
-			
-			List<JavaFileObject> list = new LinkedList<>();
-			
-			pluginsFinder.findAll().forEach(mr ->
+			Optional<ModuleReference> mr = pluginReference(location.getName());
+			List<String> classes = mr.isPresent() ? pluginClasses(mr.get()) : null;
+
+			if( classes != null )
 			{
-				if( !mr.descriptor().name().equals(location.getName()) ) return;
-				
-				try
+				String root = packageName.replace('.', '/');
+				List<JavaFileObject> list = new ArrayList<>();
+
+				for( String name : classes )
 				{
-					List<JavaFileObject> l = mr.open().list()
-						.filter(name -> name.endsWith(".class"))
-						.filter(name -> Path.of(name).startsWith(root) && (recurse || Path.of(name).getParent().equals(root)) )
-						.map(name -> {
-							try { return new DynamicFileObject.Plugin(mr, name); }
-							catch(Exception e) { return null; }
-						})
-						.filter(Objects::nonNull)
-						.collect(Collectors.toList());
-					
-					if( !l.isEmpty() )
-						list.addAll(l);
+					// entries outside any package are never part of a package listing
+					int slash = name.lastIndexOf('/');
+					if( slash < 0 ) continue;
+
+					String dir = name.substring(0, slash);
+					if( !dir.equals(root) && !(recurse && (root.isEmpty() || dir.startsWith(root + "/"))) ) continue;
+
+					try { list.add(new DynamicFileObject.Plugin(mr.get(), name)); }
+					catch(Exception e) { /* ignore */ }
 				}
-				catch(Exception e)
-				{
-					Manager.of(Logger.class).warning(Compiler.class, e);
-				}
-			});
-			
-			if( list != null && !list.isEmpty() ) return list;
+
+				if( !list.isEmpty() ) return list;
+			}
 		}
 		
 		return super.list(location, packageName, kinds, recurse);
@@ -190,7 +206,7 @@ class VolatileFileManager extends ForwardingJavaFileManager<JavaFileManager>
 		
 		if( location instanceof DynamicLocation.Plugin )
 		{
-			return new DynamicFileObject.Plugin(pluginsFinder.find(((DynamicLocation.Plugin)location).getName()).get(), className);
+			return new DynamicFileObject.Plugin(pluginReference(((DynamicLocation.Plugin)location).getName()).get(), className);
 		}
 		
 		return super.getJavaFileForInput(location, className, kind);

@@ -145,50 +145,60 @@ public class Compiler
 		String module = generateUniqueModuleName();
 		DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<JavaFileObject>();
 		VolatileFileManager fileManager = new VolatileFileManager(module, javac.getStandardFileManager(null, null, null));
-		
-		CompilationTask task = javac.getTask(
-			getLogWriter(), 
-			fileManager, 
-			diagnostics, 
-			getCompilerOptions(module), 
-			null, 
-			Arrays.asList(
-				new DynamicFileObject.Source("module-info", getModuleInfo(module)), 
-				new DynamicFileObject.Source(module + "." + className, "package " + module + "; " + code)
-				)
-			);
-		
-		if( task.call() )
-		{
-			// hand the references of every compiled class to the inspector before anything is loaded
-			if( inspector != null )
-			{
-				Set<String> invoked = new HashSet<>();
-				Set<String> interfaces = new HashSet<>();
-				DynamicClassLoader loader = (DynamicClassLoader) fileManager.getClassLoader(null);
-				for( DynamicFileObject.Output o : loader.classes.values() )
-					scan(o.bytecode.toByteArray(), invoked, interfaces);
-				inspector.accept(new References(module, invoked, interfaces));
-			}
 
-			try
+		try
+		{
+			CompilationTask task = javac.getTask(
+				getLogWriter(),
+				fileManager,
+				diagnostics,
+				getCompilerOptions(module),
+				null,
+				Arrays.asList(
+					new DynamicFileObject.Source("module-info", getModuleInfo(module)),
+					new DynamicFileObject.Source(module + "." + className, "package " + module + "; " + code)
+					)
+				);
+
+			if( task.call() )
 			{
-				Class<?> z = fileManager.getClassLoader(null).loadClass(module + "." + className);
-				Constructor<?> x = z.getConstructor();
-				T instance = (T)x.newInstance();
-				return Tuple.of(instance, module);
+				// hand the references of every compiled class to the inspector before anything is loaded
+				if( inspector != null )
+				{
+					Set<String> invoked = new HashSet<>();
+					Set<String> interfaces = new HashSet<>();
+					DynamicClassLoader loader = (DynamicClassLoader) fileManager.getClassLoader(null);
+					for( DynamicFileObject.Output o : loader.classes.values() )
+						scan(o.bytecode.toByteArray(), invoked, interfaces);
+					inspector.accept(new References(module, invoked, interfaces));
+				}
+
+				try
+				{
+					Class<?> z = fileManager.getClassLoader(null).loadClass(module + "." + className);
+					Constructor<?> x = z.getConstructor();
+					T instance = (T)x.newInstance();
+					return Tuple.of(instance, module);
+				}
+				catch(Exception e)
+				{
+					throw new IllegalArgumentException(e);
+				}
 			}
-			catch(Exception e)
+			else
 			{
-				throw new IllegalArgumentException(e);
+				Data error = Data.list();
+				for( Diagnostic<?> d : diagnostics.getDiagnostics() )
+					error.add(Data.list().add(d.getKind()).add(d.getLineNumber()).add(d.getColumnNumber()).add(d.getMessage(null)));
+				throw new CompileException(error);
 			}
 		}
-		else
+		finally
 		{
-			Data error = Data.list();
-			for( Diagnostic<?> d : diagnostics.getDiagnostics() )
-				error.add(Data.list().add(d.getKind()).add(d.getLineNumber()).add(d.getColumnNumber()).add(d.getMessage(null)));
-			throw new CompileException(error);
+			// the class loader keeps the bytecode in memory, so the file manager is no longer needed.
+			// closing it releases the archives javac opened instead of leaving them to the GC.
+			try { fileManager.close(); }
+			catch(IOException e) { Manager.of(Logger.class).warning(Compiler.class, e); }
 		}
 	}
 
