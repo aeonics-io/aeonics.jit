@@ -1,17 +1,13 @@
 package aeonics.jit;
 
 import java.io.IOException;
-import java.lang.module.ModuleReader;
 import java.lang.module.ModuleReference;
 import java.lang.module.ResolvedModule;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.Collectors;
 
 import javax.tools.FileObject;
 import javax.tools.ForwardingJavaFileManager;
@@ -21,17 +17,11 @@ import javax.tools.StandardLocation;
 import javax.tools.JavaFileObject.Kind;
 
 import aeonics.Plugin;
-import aeonics.manager.Logger;
-import aeonics.manager.Manager;
 
 class VolatileFileManager extends ForwardingJavaFileManager<JavaFileManager>
 {
 	private String currentModuleName;
 	private DynamicClassLoader currentClassLoader;
-
-	// module name -> the .class entries of its jar. The plugin layer is defined once at boot, so
-	// the entries never change: a jar changed on disk afterwards is not loaded at runtime either
-	private static final Map<String, List<String>> pluginClasses = new ConcurrentHashMap<>();
 
 	public VolatileFileManager(String moduleName, JavaFileManager parent)
 	{
@@ -50,23 +40,6 @@ class VolatileFileManager extends ForwardingJavaFileManager<JavaFileManager>
 		return Plugin.getModuleLayer().configuration().findModule(name).map(ResolvedModule::reference);
 	}
 
-	private static List<String> pluginClasses(ModuleReference reference)
-	{
-		// a failed read is not cached so that the next compilation retries it
-		return pluginClasses.computeIfAbsent(reference.descriptor().name(), name ->
-		{
-			try( ModuleReader reader = reference.open() )
-			{
-				return reader.list().filter(entry -> entry.endsWith(".class")).collect(Collectors.toUnmodifiableList());
-			}
-			catch(Exception e)
-			{
-				Manager.of(Logger.class).warning(Compiler.class, e);
-				return null;
-			}
-		});
-	}
-	
 	@Override
 	public Location getLocationForModule(Location location, String moduleName) throws IOException
 	{
@@ -132,10 +105,11 @@ class VolatileFileManager extends ForwardingJavaFileManager<JavaFileManager>
 	{
 		if( location instanceof DynamicLocation.Plugin && kinds.contains(JavaFileObject.Kind.CLASS) )
 		{
+			// only plugin modules are indexed, which is all the generated module can require
 			Optional<ModuleReference> mr = pluginReference(location.getName());
-			List<String> classes = mr.isPresent() ? pluginClasses(mr.get()) : null;
+			Set<String> classes = Plugin.classes(location.getName());
 
-			if( classes != null )
+			if( mr.isPresent() && classes != null )
 			{
 				String root = packageName.replace('.', '/');
 				List<JavaFileObject> list = new ArrayList<>();

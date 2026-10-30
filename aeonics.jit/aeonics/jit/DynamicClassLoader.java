@@ -40,40 +40,14 @@ class DynamicClassLoader extends ClassLoader
 	
 	protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException
 	{
-		Class<?> c;
-		
-		try { c = super.loadClass(name, resolve); return c; }
+		// the boot layer (JDK and aeonics.boot) through the parent, then the compiled classes
+		try { return super.loadClass(name, resolve); }
 		catch (ClassNotFoundException e) { /* ignore */ }
-		
-		c = recursiveLoadClass(Plugin.getModuleLayer(), name);
-		if( c != null ) return c;
-		
-		throw new ClassNotFoundException(name);
-	}
-	
-	private Class<?> recursiveLoadClass(ModuleLayer layer, String name)
-	{
-		Class<?> c;
-		
-		// first check own modules
-		
-		for( Module module : layer.modules() )
-		{
-			ClassLoader cl = module.getClassLoader();
-			if( cl == null ) continue;
-			
-			try { c = module.getClassLoader().loadClass(name); return c; }
-			catch (ClassNotFoundException e) { /* ignore */ }
-		}
-		
-		// then try in parent layers
-		
-		for( ModuleLayer parent : layer.parents() )
-		{
-			c = recursiveLoadClass(parent, name);
-			if( c != null ) return c;
-		}
-		
-		return null;
+
+		// then only the module that holds the class: asking other modules hands the class back to the
+		// shared plugin class loader, and two threads doing so in opposite order deadlock
+		ClassLoader loader = Plugin.loaderOf(name);
+		if( loader == null ) throw new ClassNotFoundException(name);
+		return loader.loadClass(name);
 	}
 }
