@@ -73,6 +73,7 @@ public class Dynamic extends Item<Dynamic.Type>
 			// and cleanup the factory in case it is linked to this entity
 			Entity e = entity.getAndSet(null);
 			compileError = null;
+			runtimeError = null;
 			if( e != null )
 			{
 				removeRelation("child", e);
