@@ -130,13 +130,14 @@ public class Endpoints
 					.put("entity_category", entity.category())
 					.put("entity_id", entity.id());
 			}
-			catch(Exception e)
+			// an Error from the submitted code (a failing static initializer, a missing class) is answered as any other failure
+			catch(Throwable t)
 			{
 				// in case it is a new entity, delete it if it failed
 				if( isNewDynamicEntity && instance != null )
 					Registry.of(Dynamic.class).remove(instance.id());
 				
-				if( e.getCause() instanceof HttpException ) e = (Exception) e.getCause();
+				Throwable e = t.getCause() instanceof HttpException ? t.getCause() : t;
 				if( e instanceof HttpException )
 				{
 					Data data = ((HttpException)e).data;
@@ -151,10 +152,17 @@ public class Endpoints
 					}
 					else if( data == null || !data.containsKey("error") )
 						((HttpException)e).data = Data.map().put("error", data);
-					throw e;
+					throw (HttpException) e;
 				}
 				
-				throw new HttpException(400, e);
+				// the submitted code could not be compiled or instantiated: its author is the client, tell what failed
+				// (the root cause, without the stack trace, which stays in the logs); a cause chain may loop, the depth is bounded
+				Throwable root = t;
+				for( int depth = 0; root.getCause() != null && depth < 32; depth++ ) root = root.getCause();
+				String name = root.getClass().getSimpleName().isEmpty() ? root.getClass().getName() : root.getClass().getSimpleName();
+				HttpException failed = new HttpException(400, name + (root.getMessage() == null ? "" : ": " + root.getMessage()));
+				failed.initCause(t);
+				throw failed;
 			}
 		})
 		.url(ROOT + "entity")
