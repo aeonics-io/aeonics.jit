@@ -95,35 +95,38 @@ public class Endpoints
 				{
 					instance = Registry.of(Dynamic.class).get(parameters.asString("id"));
 					if( instance == null ) throw new HttpException(422, "Invalid dynamic entity id to update");
-					Factory.update(instance, entityData);
 					isNewDynamicEntity = false;
 				}
+				// a new entity is compiled when created: nobody else updates it before this answer returns its id
 				else
 					instance = Factory.of(Dynamic.class).get(Dynamic.class).create(entityData);
 				
-				Data error = instance.error();
-				if( error != null )
+				// the compilation of an update and the reading of its outcome are one step: a concurrent update of the
+				// same entity waits, so that each request answers the outcome of its own code
+				final Dynamic.Type target = instance;
+				synchronized(target)
 				{
-					// in case it is a new entity, delete it if it failed
-					if( isNewDynamicEntity && instance != null )
-						Registry.of(Dynamic.class).remove(instance.id());
-					if( error.isList() ) throw new HttpException(422, diagnostic(error.get(0)));
-					else throw new HttpException(422, Data.map().put("error", error));
+					if( !isNewDynamicEntity ) Factory.update(target, entityData);
+					
+					// a failure throws: a new entity is removed by the catch below
+					Data error = target.error();
+					if( error != null )
+					{
+						if( error.isList() ) throw new HttpException(422, diagnostic(error.get(0)));
+						else throw new HttpException(422, Data.map().put("error", error));
+					}
+					
+					Entity entity = target.entity();
+					if( entity == null )
+					{
+						throw new HttpException(422, Data.map().put("error", Data.list(Data.list("ERROR", 0, 0, "The code did not return a valid entity"))));
+					}
+					
+					return Data.map()
+						.put("id", target.id())
+						.put("entity_category", entity.category())
+						.put("entity_id", entity.id());
 				}
-				
-				Entity entity = instance.entity();
-				if( entity == null )
-				{
-					// in case it is a new entity, delete it if it failed
-					if( isNewDynamicEntity && instance != null )
-						Registry.of(Dynamic.class).remove(instance.id());
-					throw new HttpException(422, Data.map().put("error", Data.list(Data.list("ERROR", 0, 0, "The code did not return a valid entity"))));
-				}
-				
-				return Data.map()
-					.put("id", instance.id())
-					.put("entity_category", entity.category())
-					.put("entity_id", entity.id());
 			}
 			// an Error is classified too: one from the submitted code is a failure of the code, any other a server fault
 			catch(Throwable t)
