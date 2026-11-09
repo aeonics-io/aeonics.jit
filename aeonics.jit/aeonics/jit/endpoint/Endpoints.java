@@ -59,7 +59,8 @@ public class Endpoints
 			+ "The endpoint returns the newly created entity id and category.")
 		.add(new Parameter("code").optional(false).min(1).max(512000)
 			.summary("The source code")
-			.description("The source code must implement the Supplier<Entity> interface.")
+			.description("The source code declares exactly one public concrete top level class implementing Supplier<Entity> with a public constructor without arguments, "
+				+ "next to any other class; it has no package declaration.")
 			.format(Parameter.Format.CODE)
 			)
 		.add(new Parameter("id").optional(true).rule(Parameter.Rule.ID)
