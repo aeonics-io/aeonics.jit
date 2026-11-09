@@ -6,6 +6,7 @@ import aeonics.entity.Registry;
 import aeonics.http.Endpoint;
 import aeonics.http.Endpoint.Rest;
 import aeonics.http.HttpException;
+import aeonics.jit.Compiler.CodeException;
 import aeonics.jit.Compiler.CompileException;
 import aeonics.jit.policy.Policy;
 import aeonics.jit.Dynamic;
@@ -50,7 +51,9 @@ public class Endpoints
 	private static final Endpoint.Rest.Type dynamic = new Endpoint.Rest() { }
 		.template()
 		.returns("In case the compilation is successful, the response contains the id of the new dynamic entity, the genetated entity category, and the generated entity id. "
-				+ "In case of error, a 422 status code is returned with the error property set to the compilation error details.")
+				+ "In case of error, a 422 status code is returned with the error property set to the compilation error details, "
+				+ "a 400 when the submitted code fails when loaded, initialised or instantiated, with the root failure, "
+				+ "and a 500 when the compilation cannot run.")
 		.summary("Create a new entity from source code")
 		.description("This endpoint compiles the provided source code and registers the entity instance in the registry."
 			+ "The endpoint returns the newly created entity id and category.")
@@ -104,15 +107,7 @@ public class Endpoints
 					// in case it is a new entity, delete it if it failed
 					if( isNewDynamicEntity && instance != null )
 						Registry.of(Dynamic.class).remove(instance.id());
-					if( error.isList() )
-					{
-						error = error.get(0);
-						throw new HttpException(422, Data.map().put("error", Data.map()
-							.put("code", 422)
-							.put("message", "Error at line " + error.get(1) + ": " + error.asString(3))
-							.put("line", error.get(1))
-						));
-					}
+					if( error.isList() ) throw new HttpException(422, diagnostic(error.get(0)));
 					else throw new HttpException(422, Data.map().put("error", error));
 				}
 				
@@ -130,32 +125,34 @@ public class Endpoints
 					.put("entity_category", entity.category())
 					.put("entity_id", entity.id());
 			}
-			// an Error from the submitted code (a failing static initializer, a missing class) is answered as any other failure
+			// an Error is classified too: one from the submitted code is a failure of the code, any other a server fault
 			catch(Throwable t)
 			{
 				// in case it is a new entity, delete it if it failed
 				if( isNewDynamicEntity && instance != null )
 					Registry.of(Dynamic.class).remove(instance.id());
 				
-				Throwable e = t.getCause() instanceof HttpException ? t.getCause() : t;
-				if( e instanceof HttpException )
+				// an HTTP error is an answer chosen by this endpoint or by the policy inspector; one thrown by the
+				// submitted code arrives as a failure of the code instead, so the code never picks the status
+				if( t instanceof HttpException )
 				{
-					Data data = ((HttpException)e).data;
-					if( data != null && data.isList() )
-					{
-						data = data.get(0);
-						((HttpException)e).data = Data.map().put("error", Data.map()
-							.put("code", 422)
-							.put("message", "Error at line " + data.get(1) + ": " + data.asString(3))
-							.put("line", data.get(1))
-						);
-					}
-					else if( data == null || !data.containsKey("error") )
-						((HttpException)e).data = Data.map().put("error", data);
-					throw (HttpException) e;
+					// the caught exception is never changed: a reshaped body goes in a new one, whose message follows it
+					HttpException he = (HttpException) t;
+					if( he.data != null && he.data.isList() ) throw new HttpException(he.code, diagnostic(he.data.get(0)));
+					if( he.data == null || !he.data.containsKey("error") ) throw new HttpException(he.code, Data.map().put("error", he.data));
+					throw he;
 				}
 				
-				// the submitted code could not be compiled or instantiated: its author is the client, tell what failed
+				// a failure of the platform (no compiler, a factory failure, an Error while compiling) is a server
+				// fault: the client gets the generic 500, the cause stays in the logs
+				if( !causedBy(t, CodeException.class) )
+				{
+					HttpException failed = new HttpException(500);
+					failed.initCause(t);
+					throw failed;
+				}
+				
+				// the submitted code could not be loaded or instantiated: its author is the client, tell what failed
 				// (the root cause, without the stack trace, which stays in the logs); a cause chain may loop, the depth is bounded
 				Throwable root = t;
 				for( int depth = 0; root.getCause() != null && depth < 32; depth++ ) root = root.getCause();
@@ -168,4 +165,30 @@ public class Endpoints
 		.url(ROOT + "entity")
 		.method("POST")
 		;
+	
+	/**
+	 * Builds the error body of a compiler diagnostic.
+	 * @param diagnostic the diagnostic: kind, line, column and message
+	 * @return the error body
+	 */
+	private static Data diagnostic(Data diagnostic)
+	{
+		return Data.map().put("error", Data.map()
+			.put("code", 422)
+			.put("message", "Error at line " + diagnostic.get(1) + ": " + diagnostic.asString(3))
+			.put("line", diagnostic.get(1)));
+	}
+	
+	/**
+	 * Tells whether a failure, or one of its causes, is of the given type. A cause chain may loop, the depth is bounded.
+	 * @param t the failure
+	 * @param type the type to find
+	 * @return true if the failure or one of its causes is of that type
+	 */
+	private static boolean causedBy(Throwable t, Class<? extends Throwable> type)
+	{
+		for( int depth = 0; t != null && depth < 32; depth++, t = t.getCause() )
+			if( type.isInstance(t) ) return true;
+		return false;
+	}
 }
