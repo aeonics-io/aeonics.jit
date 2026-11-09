@@ -146,7 +146,7 @@ public class Dynamic extends Item<Dynamic.Type>
 			{
 				String code = valueOf("code").asString();
 				Policy.Type policy = firstRelation("policy");
-				Tuple<Object, String> instance = Compiler.compile(code, policy == null ? null : policy.inspector());
+				Tuple<Supplier, String> instance = Compiler.compile(code, Supplier.class, policy == null ? null : policy.inspector());
 				// the code must be a supplier of entity: a class that is not, or a supplier failing, is a failure of the code
 				Entity e;
 				try { e = ((Supplier<? extends Entity>) instance.a).get(); }

@@ -5,9 +5,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.Writer;
-import java.lang.reflect.Constructor;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -62,7 +63,7 @@ public class Compiler
 		return new Writer()
 		{
 			ByteArrayOutputStream data = new ByteArrayOutputStream();
-			public void write(char[] cbuf, int off, int len) throws IOException { data.write(new String(cbuf).getBytes(), off, len); }
+			public void write(char[] cbuf, int off, int len) throws IOException { data.write(new String(cbuf, off, len).getBytes()); }
 			public synchronized void flush() throws IOException { if( data.size() == 0 ) return; System.out.println(data.toString()); data.reset(); }
 			public void close() throws IOException { flush(); }
 		};
@@ -97,58 +98,32 @@ public class Compiler
 		return options;
 	}
 	
-	public static <T> Tuple<T, String> compile(String code) throws Exception
-	{
-		return compile(code, null);
-	}
-
 	/**
 	 * Compiles the given code and hands the caller the members and interfaces the resulting bytecode
-	 * references, before the class is loaded or instantiated. Throwing from the inspector aborts the
+	 * references, before any class is loaded or instantiated. Throwing from the inspector aborts the
 	 * whole compilation and nothing is loaded or run.
+	 * <p>
+	 * The code is compiled as it is, without guessing a class name from the text: the entry class is
+	 * chosen among the compiled classes once javac is done. It is the one public concrete top level class of
+	 * the expected type with a public constructor without arguments. Nested, local and anonymous
+	 * classes, records, enums and any other class may sit next to it. A {@code package} declaration is
+	 * not allowed: the code is compiled in its own generated package.
 	 * @param <T> the compiled instance type
 	 * @param code the source code to compile
+	 * @param type the type the entry class implements or extends
 	 * @param inspector receives the references and may throw to reject the code, or null to skip inspection
-	 * @return the compiled instance and its generated module name
-	 * @throws CompileException if the code does not compile
-	 * @throws CodeException if the inspector rejects the code, or the class fails to load, initialise or instantiate
+	 * @return the instance of the entry class and its generated module name
+	 * @throws CompileException if the code does not compile, or declares no entry class or several
+	 * @throws CodeException if the inspector rejects the code, or the entry class fails to load, initialise or instantiate
 	 * @throws Exception if the compilation cannot run
 	 */
-	public static <T> Tuple<T, String> compile(String code, Consumer<References> inspector) throws Exception
+	public static <T> Tuple<T, String> compile(String code, Class<T> type, Consumer<References> inspector) throws Exception
 	{
-		String className = null;
-		
-		// try to guess the className. This is not bullet proof but should allow "normal" code.
-		if( className == null )
-		{
-			className = "";
-			int ic = code.indexOf("class ");
-			int ip = code.indexOf("package ");
-			if( ip > -1 && ip < ic ) className = code.substring(ip+8, code.indexOf(';', ip+9)) + ".";
-			if( ic > -1 )
-			{
-				ip = code.length();
-				int tmp = code.indexOf(' ', ic+7);
-				if( tmp > -1 && tmp < ip ) ip = tmp;
-				tmp = code.indexOf('<', ic+7);
-				if( tmp > -1 && tmp < ip ) ip = tmp;
-				tmp = code.indexOf('{', ic+7);
-				if( tmp > -1 && tmp < ip ) ip = tmp;
-				tmp = code.indexOf('\r', ic+7);
-				if( tmp > -1 && tmp < ip ) ip = tmp;
-				tmp = code.indexOf('\n', ic+7);
-				if( tmp > -1 && tmp < ip ) ip = tmp;
-				tmp = code.indexOf('/', ic+7);
-				if( tmp > -1 && tmp < ip ) ip = tmp;
-				className += code.substring(ic+6, ip);
-			}
-		}
-		
-		return compile(className, code, aeonics.Plugin.class.getClassLoader(), inspector);
+		return compile(code, type, aeonics.Plugin.class.getClassLoader(), inspector);
 	}
 
 	@SuppressWarnings("unchecked")
-	private static <T> Tuple<T, String> compile(String className, String code, ClassLoader context, Consumer<References> inspector) throws Exception
+	private static <T> Tuple<T, String> compile(String code, Class<T> type, ClassLoader context, Consumer<References> inspector) throws Exception
 	{
 		JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
 		if( javac == null )
@@ -171,7 +146,8 @@ public class Compiler
 				null,
 				Arrays.asList(
 					new DynamicFileObject.Source("module-info", getModuleInfo(module)),
-					new DynamicFileObject.Source(module + "." + className, "package " + module + "; " + code)
+					// a fixed name whatever class the code declares, public ones included: the source is compatible with any name
+					new DynamicFileObject.Source(module + ".Source", "package " + module + "; " + code)
 					)
 				);
 
@@ -191,14 +167,14 @@ public class Compiler
 					catch(Throwable t) { throw new CodeException(t); }
 				}
 
+				Class<?> entry = entry((DynamicClassLoader) fileManager.getClassLoader(null), type);
 				try
 				{
-					Class<?> z = fileManager.getClassLoader(null).loadClass(module + "." + className);
-					Constructor<?> x = z.getConstructor();
-					T instance = (T)x.newInstance();
+					// the static initializer of the entry class runs here, not when it was chosen
+					T instance = (T) entry.getConstructor().newInstance();
 					return Tuple.of(instance, module);
 				}
-				// anything the submitted code throws while loaded, initialised or instantiated, an Error included
+				// anything the submitted code throws while initialised or instantiated, an Error included
 				catch(VirtualMachineError vme)
 				{
 					throw vme;
@@ -223,6 +199,46 @@ public class Compiler
 			try { fileManager.close(); }
 			catch(IOException e) { Manager.of(Logger.class).warning(Compiler.class, e); }
 		}
+	}
+
+	/**
+	 * Chooses the entry class among the compiled classes: the one public top level class of the given
+	 * type, neither abstract nor an interface, with a public constructor without arguments. Loading a
+	 * class to look at it does not run its static initializer.
+	 * @param loader the loader holding the compiled classes
+	 * @param type the type the entry class implements or extends
+	 * @return the entry class
+	 * @throws CompileException if no class or several classes qualify
+	 * @throws CodeException if a compiled class fails to load
+	 */
+	private static Class<?> entry(DynamicClassLoader loader, Class<?> type)
+	{
+		List<Class<?>> found = new ArrayList<>();
+		List<String> names = new ArrayList<>(loader.classes.keySet());
+		Collections.sort(names);
+		for( String name : names )
+		{
+			// the module declaration is compiled with the code, it is not a class
+			if( name.equals("module-info") ) continue;
+			Class<?> c;
+			try { c = loader.loadClass(name); }
+			catch(VirtualMachineError vme) { throw vme; }
+			catch(Throwable t) { throw new CodeException(t); }
+			
+			if( c.getEnclosingClass() != null || !Modifier.isPublic(c.getModifiers()) || Modifier.isAbstract(c.getModifiers())
+				|| !type.isAssignableFrom(c) ) continue;
+			try { c.getConstructor(); }
+			catch(NoSuchMethodException e) { continue; }
+			found.add(c);
+		}
+		
+		if( found.size() == 1 ) return found.get(0);
+		
+		StringJoiner listed = new StringJoiner(", ");
+		for( Class<?> c : found ) listed.add(c.getSimpleName());
+		throw new CompileException(Data.map().put("code", 422).put("message", found.isEmpty()
+			? "The code declares no public concrete class implementing " + type.getCanonicalName() + " with a public constructor without arguments"
+			: "The code declares several public classes implementing " + type.getCanonicalName() + ": " + listed));
 	}
 
 	/**

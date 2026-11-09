@@ -31,6 +31,19 @@ class DynamicFileObject
 			return code;
 		}
 		
+		/**
+		 * Any class name is compatible: the source keeps a fixed name whatever public class it declares,
+		 * the class to use is chosen once compiled. The module and package declarations are told by their
+		 * real name: javac asks whether a source is named "module-info" or "package-info" to decide whether
+		 * it declares a module or a package.
+		 */
+		@Override
+		public boolean isNameCompatible(String simpleName, Kind kind)
+		{
+			if( "module-info".equals(simpleName) || "package-info".equals(simpleName) ) return super.isNameCompatible(simpleName, kind);
+			return kind == Kind.SOURCE;
+		}
+		
 		@Override
 		public boolean equals(Object o)
 		{
