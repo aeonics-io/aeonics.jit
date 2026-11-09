@@ -52,7 +52,9 @@ public class References
 	public Set<String> invoked() { return invoked; }
 
 	/**
-	 * Returns the interfaces implemented by the classes of the compiled unit, in dot form.
+	 * Returns the interfaces implemented by the classes of the compiled unit, in dot form, including the
+	 * functional interface of every lambda and method reference (and the serializable and marker
+	 * interfaces a lambda adds), which no class of the unit declares.
 	 * @return the implemented interfaces
 	 */
 	public Set<String> interfaces() { return interfaces; }
