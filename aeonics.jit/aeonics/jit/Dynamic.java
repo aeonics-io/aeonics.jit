@@ -66,7 +66,7 @@ public class Dynamic extends Item<Dynamic.Type>
 	
 	public static class Type extends Entity implements Closeable
 	{
-		public void close() { cleanup(); }
+		public synchronized void close() { cleanup(); }
 		private void cleanup()
 		{
 			// cleanup the entity from the registry
@@ -85,6 +85,8 @@ public class Dynamic extends Item<Dynamic.Type>
 			}
 		}
 		
+		// the state of the last compilation, written by compile() and read under the same lock, except the entity
+		// reference, which is atomic
 		private AtomicReference<Entity> entity = new AtomicReference<>();
 		private String module = null;
 		private Data compileError = null;
@@ -96,7 +98,7 @@ public class Dynamic extends Item<Dynamic.Type>
 		 * @throws Exception the last runtime error: a {@link Compiler.CodeException} when the submitted code failed,
 		 * any other exception or {@link Error} when the compilation could not run
 		 */
-		public Data error() throws Exception
+		public synchronized Data error() throws Exception
 		{
 			if( runtimeError instanceof Error ) throw (Error) runtimeError;
 			if( runtimeError != null ) throw (Exception) runtimeError;
@@ -113,7 +115,7 @@ public class Dynamic extends Item<Dynamic.Type>
 		 * Returns the generated module name of the new entity
 		 * @return the generated module name of the new entity
 		 */
-		public String module() { return module; }
+		public synchronized String module() { return module; }
 		
 		/**
 		 * Returns the category of the newly created entity or null if an error happened
