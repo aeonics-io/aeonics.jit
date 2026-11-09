@@ -44,7 +44,9 @@ reject the deployment. Uniqorn uses it to keep entry-level plans inside the fram
   the member, so an inherited member invoked from a subclass is reported against the subclass.
 - `interfaces()` — the interfaces the code implements. These leave no trace in `invoked()`:
   an interface has no constructor to chain to, and a call to an inherited default method is
-  compiled against the implementing class.
+  compiled against the implementing class. The functional interface of a lambda or a method
+  reference is included (with the serializable and marker interfaces a lambda can add), though
+  no class of the code declares it: the class implementing it is generated at run time.
 
 Superclasses are deliberately absent: every subclass constructor chains to a superclass
 constructor, so `extends Foo` always surfaces as `Foo.<init>` in `invoked()`.

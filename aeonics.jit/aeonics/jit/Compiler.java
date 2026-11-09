@@ -244,20 +244,24 @@ public class Compiler
 	/**
 	 * Reads a compiled class and collects the members it invokes and the interfaces it implements.
 	 * <p>
-	 * Only these two axes are collected. Types named in descriptors are deliberately ignored: a
-	 * parameter, return or field type can only be acted upon through a call, which is reported here
-	 * against its own owner. Bare class constants are ignored for the same reason, and because the
-	 * {@code InnerClasses} attribute forces the enclosing class of every nested type named anywhere
-	 * into the pool, which makes bare constants report types the code never touches. The compiler
-	 * emits such an entry for {@code java.lang.invoke.MethodHandles} in every class holding a lambda
-	 * or a string concatenation, purely to record that {@code Lookup} nests inside it.
+	 * Only these two axes are collected. The interface a lambda or a method reference implements is
+	 * read from the returned type of its call site, the one descriptor type collected: the class
+	 * implementing it is generated at run time, so no class of the unit declares it. Other types named
+	 * in descriptors are deliberately ignored: a parameter, return or field type can only be acted
+	 * upon through a call, which is reported here against its own owner. Bare class constants are
+	 * ignored for the same reason, and because the {@code InnerClasses} attribute forces the enclosing
+	 * class of every nested type named anywhere into the pool, which makes bare constants report types
+	 * the code never touches. The compiler emits such an entry for
+	 * {@code java.lang.invoke.MethodHandles} in every class holding a lambda or a string
+	 * concatenation, purely to record that {@code Lookup} nests inside it.
 	 * <p>
 	 * The bytecode is trusted by design: it is what javac just produced in this process, never bytes
 	 * from outside. It is not validated (magic number, pool indexes): code able to hand malformed
 	 * bytes to this method already runs inside the instance.
 	 * @param bytecode the compiled class bytes
 	 * @param invoked collects the invoked members as {@code package.Class.member} in dot form
-	 * @param interfaces collects the implemented interface names in dot form
+	 * @param interfaces collects the implemented interface names in dot form, those implemented by a lambda or a
+	 * method reference included
 	 * @throws IOException if the bytecode cannot be read
 	 */
 	private static void scan(byte[] bytecode, Set<String> invoked, Set<String> interfaces) throws IOException
@@ -272,6 +276,11 @@ public class Compiler
 		int[] refClassIndex = new int[count];
 		int[] refNameAndTypeIndex = new int[count];
 		int[] nameIndex = new int[count];
+		int[] descriptorIndex = new int[count];
+		int[] handleIndex = new int[count];
+		int[] bootstrapIndex = new int[count];
+		int[] callSiteIndex = new int[count];
+		int[] integer = new int[count];
 		for( int i = 1; i < count; i++ )
 		{
 			int tag = in.readUnsignedByte();
@@ -279,13 +288,15 @@ public class Compiler
 			{
 				case 1:  utf8[i] = in.readUTF(); break;                                              // Utf8
 				case 7:  classNameIndex[i] = in.readUnsignedShort(); break;                          // Class -> name
-				case 12: nameIndex[i] = in.readUnsignedShort(); in.readUnsignedShort(); break;       // NameAndType -> name, descriptor
+				case 12: nameIndex[i] = in.readUnsignedShort(); descriptorIndex[i] = in.readUnsignedShort(); break; // NameAndType -> name, descriptor
 				case 9: case 10: case 11:                                                            // Field/Method/InterfaceMethodref -> class, name and type
 					refClassIndex[i] = in.readUnsignedShort();
 					refNameAndTypeIndex[i] = in.readUnsignedShort(); break;
 				case 8: case 16: case 19: case 20: in.readUnsignedShort(); break;                    // String, MethodType, Module, Package
-				case 15: in.readUnsignedByte(); in.readUnsignedShort(); break;                       // MethodHandle
-				case 3: case 4: case 17: case 18: in.readInt(); break;                               // Integer, Float, Dynamic, InvokeDynamic
+				case 15: in.readUnsignedByte(); handleIndex[i] = in.readUnsignedShort(); break;      // MethodHandle -> Field/Method/InterfaceMethodref
+				case 18: bootstrapIndex[i] = in.readUnsignedShort(); callSiteIndex[i] = in.readUnsignedShort(); break; // InvokeDynamic -> bootstrap, name and type
+				case 3:  integer[i] = in.readInt(); break;                                            // Integer
+				case 4: case 17: in.readInt(); break;                                                // Float, Dynamic
 				case 5: case 6: in.readLong(); i++; break;                                           // Long, Double occupy two pool slots
 				default: throw new IOException("Unexpected constant pool tag " + tag);
 			}
@@ -311,6 +322,82 @@ public class Compiler
 		{
 			String name = utf8[classNameIndex[in.readUnsignedShort()]];
 			if( name != null ) interfaces.add(owner(name));
+		}
+
+		// a lambda or a method reference implements its functional interface without the class declaring it:
+		// the interface is the type its call site returns, and the bootstrap method tells such a call site apart
+		// from the others (string concatenation, records); the bootstrap methods are a class attribute
+		skipMembers(in); // fields
+		skipMembers(in); // methods
+		int[][] bootstraps = new int[0][];
+		n = in.readUnsignedShort();
+		for( int i = 0; i < n; i++ )
+		{
+			String name = utf8[in.readUnsignedShort()];
+			int length = in.readInt();
+			if( !"BootstrapMethods".equals(name) ) { in.readFully(new byte[length]); continue; }
+			bootstraps = new int[in.readUnsignedShort()][];
+			for( int b = 0; b < bootstraps.length; b++ )
+			{
+				int handle = in.readUnsignedShort();
+				int[] bootstrap = new int[in.readUnsignedShort() + 1];
+				bootstrap[0] = handle;
+				for( int a = 1; a < bootstrap.length; a++ ) bootstrap[a] = in.readUnsignedShort();
+				bootstraps[b] = bootstrap;
+			}
+		}
+
+		for( int i = 1; i < count; i++ )
+		{
+			if( callSiteIndex[i] == 0 || bootstrapIndex[i] >= bootstraps.length ) continue;
+			int[] bootstrap = bootstraps[bootstrapIndex[i]];
+			int method = handleIndex[bootstrap[0]];
+			if( !"java/lang/invoke/LambdaMetafactory".equals(utf8[classNameIndex[refClassIndex[method]]]) ) continue;
+
+			// the returned type of the call site descriptor: "(captured arguments)Lthe/Interface;"
+			String descriptor = utf8[descriptorIndex[callSiteIndex[i]]];
+			int close = descriptor.lastIndexOf(')');
+			if( close >= 0 && descriptor.charAt(close + 1) == 'L' && descriptor.endsWith(";") )
+				interfaces.add(owner(descriptor.substring(close + 2, descriptor.length() - 1)));
+
+			// altMetafactory: arguments 1 to 3 are the method types and the implementation, then the flags,
+			// serializable (1) adds java.io.Serializable, markers (2) are followed by their count and classes
+			if( "altMetafactory".equals(utf8[nameIndex[refNameAndTypeIndex[method]]]) && bootstrap.length > 4 )
+			{
+				int flags = integer[bootstrap[4]];
+				if( (flags & 1) != 0 ) interfaces.add("java.io.Serializable");
+				if( (flags & 2) != 0 && bootstrap.length > 5 )
+				{
+					int markers = integer[bootstrap[5]];
+					for( int m = 0; m < markers && 6 + m < bootstrap.length; m++ )
+					{
+						String marker = utf8[classNameIndex[bootstrap[6 + m]]];
+						if( marker != null ) interfaces.add(owner(marker));
+					}
+				}
+			}
+		}
+	}
+
+	/**
+	 * Reads past the fields or the methods of a class, with their attributes.
+	 * @param in the class bytes, positioned on the member count
+	 * @throws IOException if the bytecode cannot be read
+	 */
+	private static void skipMembers(DataInputStream in) throws IOException
+	{
+		int members = in.readUnsignedShort();
+		for( int i = 0; i < members; i++ )
+		{
+			in.readUnsignedShort(); // access flags
+			in.readUnsignedShort(); // name
+			in.readUnsignedShort(); // descriptor
+			int attributes = in.readUnsignedShort();
+			for( int a = 0; a < attributes; a++ )
+			{
+				in.readUnsignedShort(); // name
+				in.readFully(new byte[in.readInt()]);
+			}
 		}
 	}
 
