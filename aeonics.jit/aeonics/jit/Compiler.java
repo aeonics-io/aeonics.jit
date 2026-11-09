@@ -235,6 +235,10 @@ public class Compiler
 	 * into the pool, which makes bare constants report types the code never touches. The compiler
 	 * emits such an entry for {@code java.lang.invoke.MethodHandles} in every class holding a lambda
 	 * or a string concatenation, purely to record that {@code Lookup} nests inside it.
+	 * <p>
+	 * The bytecode is trusted by design: it is what javac just produced in this process, never bytes
+	 * from outside. It is not validated (magic number, pool indexes): code able to hand malformed
+	 * bytes to this method already runs inside the instance.
 	 * @param bytecode the compiled class bytes
 	 * @param invoked collects the invoked members as {@code package.Class.member} in dot form
 	 * @param interfaces collects the implemented interface names in dot form
