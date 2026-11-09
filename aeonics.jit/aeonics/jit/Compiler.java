@@ -22,6 +22,7 @@ import javax.tools.ToolProvider;
 
 import aeonics.Plugin;
 import aeonics.data.Data;
+import aeonics.http.HttpException;
 import aeonics.jit.policy.References;
 import aeonics.manager.Logger;
 import aeonics.manager.Manager;
@@ -35,6 +36,18 @@ public class Compiler
 		public Data data;
 		public CompileException(Data d) { data = d; }
 		public String toString() { return data.toString(); }
+	}
+	
+	/**
+	 * A failure of the submitted code itself, as opposed to a failure of the platform: the inspector
+	 * rejected it with an exception that is not an HTTP error, its class failed to load, initialise or
+	 * instantiate, or it is not a supplier of entity or its supplier failed. The cause is what the code
+	 * or the inspector threw, an {@link Error} included, except a {@link VirtualMachineError} (out of
+	 * memory, stack overflow), which is a failure of the platform and is thrown as is.
+	 */
+	public static class CodeException extends RuntimeException
+	{
+		public CodeException(Throwable cause) { super(cause); }
 	}
 	
 	private static String generateUniqueModuleName()
@@ -97,7 +110,9 @@ public class Compiler
 	 * @param code the source code to compile
 	 * @param inspector receives the references and may throw to reject the code, or null to skip inspection
 	 * @return the compiled instance and its generated module name
-	 * @throws Exception if the inspector rejects the code, or compilation fails
+	 * @throws CompileException if the code does not compile
+	 * @throws CodeException if the inspector rejects the code, or the class fails to load, initialise or instantiate
+	 * @throws Exception if the compilation cannot run
 	 */
 	public static <T> Tuple<T, String> compile(String code, Consumer<References> inspector) throws Exception
 	{
@@ -170,7 +185,10 @@ public class Compiler
 					DynamicClassLoader loader = (DynamicClassLoader) fileManager.getClassLoader(null);
 					for( DynamicFileObject.Output o : loader.classes.values() )
 						scan(o.bytecode.toByteArray(), invoked, interfaces);
-					inspector.accept(new References(module, invoked, interfaces));
+					// an HTTP error of the inspector carries the answer it chose, anything else rejects the code
+					try { inspector.accept(new References(module, invoked, interfaces)); }
+					catch(HttpException | VirtualMachineError e) { throw e; }
+					catch(Throwable t) { throw new CodeException(t); }
 				}
 
 				try
@@ -180,9 +198,14 @@ public class Compiler
 					T instance = (T)x.newInstance();
 					return Tuple.of(instance, module);
 				}
-				catch(Exception e)
+				// anything the submitted code throws while loaded, initialised or instantiated, an Error included
+				catch(VirtualMachineError vme)
 				{
-					throw new IllegalArgumentException(e);
+					throw vme;
+				}
+				catch(Throwable t)
+				{
+					throw new CodeException(t);
 				}
 			}
 			else

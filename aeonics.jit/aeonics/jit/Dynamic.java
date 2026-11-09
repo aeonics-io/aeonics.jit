@@ -88,13 +88,20 @@ public class Dynamic extends Item<Dynamic.Type>
 		private AtomicReference<Entity> entity = new AtomicReference<>();
 		private String module = null;
 		private Data compileError = null;
-		private Exception runtimeError = null;
+		private Throwable runtimeError = null;
 		
 		/**
 		 * Returns the last compilation error, or null if everything went well.
 		 * @return the last compilation error, or null if everything went well.
+		 * @throws Exception the last runtime error: a {@link Compiler.CodeException} when the submitted code failed,
+		 * any other exception or {@link Error} when the compilation could not run
 		 */
-		public Data error() throws Exception { if( runtimeError != null ) throw runtimeError; return compileError; } 
+		public Data error() throws Exception
+		{
+			if( runtimeError instanceof Error ) throw (Error) runtimeError;
+			if( runtimeError != null ) throw (Exception) runtimeError;
+			return compileError;
+		}
 		
 		/**
 		 * Returns the last compiled entity, or null if an error happened
@@ -138,8 +145,11 @@ public class Dynamic extends Item<Dynamic.Type>
 				String code = valueOf("code").asString();
 				Policy.Type policy = firstRelation("policy");
 				Tuple<Object, String> instance = Compiler.compile(code, policy == null ? null : policy.inspector());
-				Supplier<? extends Entity> supplier = (Supplier<? extends Entity>) instance.a;
-				Entity e = supplier.get();
+				// the code must be a supplier of entity: a class that is not, or a supplier failing, is a failure of the code
+				Entity e;
+				try { e = ((Supplier<? extends Entity>) instance.a).get(); }
+				catch(VirtualMachineError vme) { throw vme; }
+				catch(Throwable t) { throw new Compiler.CodeException(t); }
 				if( e == null ) return null;
 				
 				module = instance.b;
@@ -160,9 +170,10 @@ public class Dynamic extends Item<Dynamic.Type>
 				compileError = ce.data;
 				return null;
 			}
-			catch(Exception e)
+			// an Error is recorded too: a failing static initializer or a linkage error of the submitted code
+			catch(Throwable t)
 			{
-				runtimeError = e;
+				runtimeError = t;
 				return null;
 			}
 		}
