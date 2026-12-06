@@ -136,8 +136,10 @@ public class Endpoints
 			// an Error is classified too: one from the submitted code is a failure of the code, any other a server fault
 			catch(Throwable t)
 			{
-				Manager.of(Logger.class).audit(Security.class, "Dynamic code {} by {} refused: {}", instance == null ? parameters.asString("id") : instance.id(), user.name(),
-					t instanceof HttpException ? ((HttpException) t).code : t.getClass().getSimpleName());
+				// a 4xx answer or a failure of the submitted code refuses it, anything else is a failure of the platform
+				boolean refused = t instanceof HttpException ? ((HttpException) t).code >= 400 && ((HttpException) t).code < 500 : causedBy(t, CodeException.class);
+				Manager.of(Logger.class).audit(Security.class, "Dynamic code {} by {} {}: {}", instance == null ? parameters.asString("id") : instance.id(), user.name(),
+					refused ? "refused" : "failed", t instanceof HttpException ? ((HttpException) t).code : t.getClass().getSimpleName());
 				
 				// in case it is a new entity, delete it if it failed
 				if( isNewDynamicEntity && instance != null )
