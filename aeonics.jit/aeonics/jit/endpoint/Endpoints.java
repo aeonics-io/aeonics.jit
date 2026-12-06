@@ -10,6 +10,9 @@ import aeonics.jit.Compiler.CodeException;
 import aeonics.jit.Compiler.CompileException;
 import aeonics.jit.policy.Policy;
 import aeonics.jit.Dynamic;
+import aeonics.manager.Logger;
+import aeonics.manager.Manager;
+import aeonics.manager.Security;
 import aeonics.template.Factory;
 import aeonics.template.Parameter;
 
@@ -77,7 +80,7 @@ public class Endpoints
 			)
 		.create()
 		.<Rest.Type>cast()
-		.process((parameters) ->
+		.process((parameters, user) ->
 		{
 			boolean isNewDynamicEntity = true;
 			Dynamic.Type instance = null;
@@ -123,6 +126,7 @@ public class Endpoints
 						throw new HttpException(422, Data.map().put("error", Data.list(Data.list("ERROR", 0, 0, "The code did not return a valid entity"))));
 					}
 					
+					Manager.of(Logger.class).audit(Security.class, "Dynamic code {} compiled by {} into {} {}", target.id(), user.name(), entity.category(), entity.id());
 					return Data.map()
 						.put("id", target.id())
 						.put("entity_category", entity.category())
@@ -132,6 +136,9 @@ public class Endpoints
 			// an Error is classified too: one from the submitted code is a failure of the code, any other a server fault
 			catch(Throwable t)
 			{
+				Manager.of(Logger.class).audit(Security.class, "Dynamic code {} by {} refused: {}", instance == null ? parameters.asString("id") : instance.id(), user.name(),
+					t instanceof HttpException ? ((HttpException) t).code : t.getClass().getSimpleName());
+				
 				// in case it is a new entity, delete it if it failed
 				if( isNewDynamicEntity && instance != null )
 					Registry.of(Dynamic.class).remove(instance.id());
